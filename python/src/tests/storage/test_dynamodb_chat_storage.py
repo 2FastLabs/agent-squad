@@ -173,3 +173,23 @@ async def test_save_and_fetch_chat_messages_timestamp(chat_storage):
     assert fetched_messages[3].role == ParticipantRole.ASSISTANT.value
     assert fetched_messages[4].content == [{'text': 'Message 4'}]
     assert fetched_messages[4].role == ParticipantRole.USER.value
+
+
+@pytest.mark.asyncio
+async def test_fetch_all_chats_across_query_pages(chat_storage, dynamodb_table):
+    # Each item fits the 400 KiB item limit, but the three together exceed
+    # the 1 MiB query limit. Sort keys and timestamps deliberately disagree.
+    payload = 'x' * (360 * 1024)
+    for agent, timestamp in [('a', 30), ('b', 10), ('c', 20)]:
+        dynamodb_table.put_item(Item={
+            'PK': 'user',
+            'SK': f'session#{agent}',
+            'conversation': [{
+                'role': ParticipantRole.ASSISTANT.value,
+                'content': [{'text': payload}],
+                'timestamp': timestamp,
+            }],
+        })
+
+    messages = await chat_storage.fetch_all_chats('user', 'session')
+    assert [message.content[0]['text'].split(' ', 1)[0] for message in messages] == ['[b]', '[c]', '[a]']
