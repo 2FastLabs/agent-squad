@@ -1,9 +1,10 @@
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import asyncio
 from typing import List
 
 from agent_squad.agents import (
+    AgentStreamResponse,
     SupervisorAgent,
     SupervisorAgentOptions,
     BedrockLLMAgent,
@@ -178,6 +179,67 @@ async def test_process_request(supervisor_agent):
     assert response
     assert response.role == ParticipantRole.ASSISTANT.value
     assert response.content[0]["text"] == "Mock response"
+
+
+@pytest.mark.asyncio
+async def test_overlapping_requests_keep_separate_prompts(supervisor_agent):
+    both_started = asyncio.Barrier(2)
+
+    async def read_prompt(self, *args):
+        await asyncio.wait_for(both_started.wait(), timeout=5)
+        return self.system_prompt
+
+    async def history(user_id, session_id):
+        return [
+            ConversationMessage(role="user", content=[{"text": "hello"}]),
+            ConversationMessage(role="assistant", content=[{"text": f"reply to {user_id}"}]),
+        ]
+
+    supervisor_agent.storage.fetch_all_chats.side_effect = history
+    original_prompt = supervisor_agent.lead_agent.system_prompt
+    with patch.object(MockBedrockLLMAgent, "process_request", read_prompt):
+        first, second = await asyncio.gather(
+            supervisor_agent.process_request("hi", "alice", "s1", []),
+            supervisor_agent.process_request("hi", "bob", "s2", []),
+        )
+
+    assert "reply to alice" in first and "reply to bob" not in first
+    assert "reply to bob" in second and "reply to alice" not in second
+    assert supervisor_agent.lead_agent.system_prompt == original_prompt
+
+
+@pytest.mark.asyncio
+async def test_stream_keeps_its_session_until_tool_use(mock_boto3_client):
+    lead = BedrockLLMAgent(BedrockLLMAgentOptions(name="Lead", description="Lead", streaming=True))
+    member = MockBedrockLLMAgent(BedrockLLMAgentOptions(name="Helper", description="Helper"))
+    storage = mock_storage()
+    supervisor = SupervisorAgent(SupervisorAgentOptions(
+        name="Supervisor", description="Supervisor", lead_agent=lead, team=[member], storage=storage
+    ))
+
+    async def stream(command, agent_tracking_info):
+        if len(command["messages"]) == 1:
+            content = {"toolUse": {
+                "name": "send_messages",
+                "toolUseId": "tool-1",
+                "input": {"messages": [{"recipient": "Helper", "content": "question"}]},
+            }}
+        else:
+            content = {"text": "done"}
+        yield AgentStreamResponse(final_message=ConversationMessage(role="assistant", content=[content]))
+
+    lead.handle_streaming_response = stream
+    first = await supervisor.process_request("hi", "alice", "s1", [], {"lang": "en"})
+    second = await supervisor.process_request("hi", "bob", "s2", [], {"lang": "fr"})
+
+    # The lead only calls the team tool when the stream is consumed.
+    with patch.object(member, "process_request", wraps=member.process_request) as process:
+        for response, user, session, lang in [(first, "alice", "s1", "en"), (second, "bob", "s2", "fr")]:
+            assert await supervisor.process_agent_streaming_response(response) == "done"
+            process.assert_awaited_with("question", user, session, [], {"lang": lang})
+            storage.fetch_chat.assert_awaited_with(user, session, member.id)
+            storage.save_chat_messages.assert_awaited_with(user, session, member.id, ANY)
+
 
 @pytest.mark.asyncio
 async def test_format_agents_memory(supervisor_agent):

@@ -1,4 +1,5 @@
 from typing import Optional, Any, AsyncIterable, Union, TYPE_CHECKING
+from copy import copy
 from dataclasses import dataclass, field
 import asyncio
 from agent_squad.agents import Agent, AgentOptions, AgentStreamResponse
@@ -74,16 +75,28 @@ class SupervisorAgent(Agent):
         self.team = options.team
         self.storage = options.storage or InMemoryChatStorage()
         self.trace = options.trace
-        self.user_id = ''
-        self.session_id = ''
-        self.additional_params = None
-
-        self._configure_supervisor_tools(options.extra_tools)
+        self._extra_tools = (
+            options.extra_tools if isinstance(options.extra_tools, AgentTools)
+            else AgentTools(options.extra_tools or [])
+        )
+        self.supervisor_tools = self._build_supervisor_tools()
+        self.lead_agent.tool_config = {
+            'tool': self.supervisor_tools,
+            'toolMaxRecursions': self.DEFAULT_TOOL_MAX_RECURSIONS,
+        }
         self._configure_prompt()
 
-    def _configure_supervisor_tools(self, extra_tools: Optional[Union[AgentTools, list[AgentTool]]]) -> None:
-        """Configure the tools available to the lead_agent."""
-        self.supervisor_tools = AgentTools([AgentTool(
+    def _build_supervisor_tools(
+        self, user_id: str = '', session_id: str = '', additional_params: Optional[dict[str, Any]] = None
+    ) -> AgentTools:
+        # Only messages come from the model. The session stays bound to this tool
+        # even if the caller consumes the response stream in another task.
+        async def send_messages(messages: list[dict[str, str]]) -> str:
+            return await self.send_messages(
+                messages, user_id=user_id, session_id=session_id, additional_params=additional_params
+            )
+
+        team_tool = AgentTool(
             name='send_messages',
             description='Send messages to multiple agents in parallel.',
             properties={
@@ -108,22 +121,9 @@ class SupervisorAgent(Agent):
                 }
             },
             required=["messages"],
-            func=self.send_messages
-        )])
-
-        if extra_tools:
-            if isinstance(extra_tools, AgentTools):
-                self.supervisor_tools.tools.extend(extra_tools.tools)
-                if extra_tools.callbacks:
-                    self.supervisor_tools.callbacks = extra_tools.callbacks
-            else:
-                self.supervisor_tools.tools.extend(extra_tools)
-
-
-        self.lead_agent.tool_config = {
-            'tool': self.supervisor_tools,
-            'toolMaxRecursions': self.DEFAULT_TOOL_MAX_RECURSIONS,
-        }
+            func=send_messages
+        )
+        return AgentTools([team_tool, *self._extra_tools.tools], callbacks=self._extra_tools.callbacks)
 
     def _configure_prompt(self) -> None:
         """Configure the lead_agent's prompt template."""
@@ -255,8 +255,15 @@ When communicating with other agents, including the User, please follow these gu
             Logger.error(f"Error in send_message: {e}")
             raise e
 
-    async def send_messages(self, messages: list[dict[str, str]]) -> str:
-        """Process messages for agents in parallel."""
+    async def send_messages(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        user_id: str = '',
+        session_id: str = '',
+        additional_params: Optional[dict[str, Any]] = None
+    ) -> str:
+        """Process messages in parallel using the session supplied by the caller."""
         try:
             tasks = [
                 asyncio.create_task(
@@ -264,9 +271,9 @@ When communicating with other agents, including the User, please follow these gu
                         self.send_message,
                         agent,
                         message.get('content'),
-                        self.user_id,
-                        self.session_id,
-                        self.additional_params
+                        user_id,
+                        session_id,
+                        additional_params
                     )
                 )
                 for agent in self.team
@@ -306,18 +313,20 @@ When communicating with other agents, including the User, please follow these gu
     ) -> Union[ConversationMessage, AsyncIterable[Any]]:
         """Process a user request through the lead_agent agent."""
         try:
-            self.user_id = user_id
-            self.session_id = session_id
-            self.additional_params = additional_params
-
             agents_history = await self.storage.fetch_all_chats(user_id, session_id)
             agents_memory = self._format_agents_memory(agents_history)
 
-            self.lead_agent.set_system_prompt(
+            # Share the provider client, but keep the prompt and tool binding local to this request.
+            lead_agent = copy(self.lead_agent)
+            lead_agent.tool_config = {
+                **lead_agent.tool_config,
+                'tool': self._build_supervisor_tools(user_id, session_id, additional_params),
+            }
+            lead_agent.set_system_prompt(
                 self.prompt_template.replace('{AGENTS_MEMORY}', agents_memory)
             )
 
-            return await self.lead_agent.process_request(
+            return await lead_agent.process_request(
                 input_text, user_id, session_id, chat_history, additional_params
             )
 
