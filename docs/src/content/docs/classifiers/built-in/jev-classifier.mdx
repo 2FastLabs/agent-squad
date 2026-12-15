@@ -163,6 +163,33 @@ The `JevClassifier` accepts the following options:
 
 The Python option names follow snake_case (`model_id`, `api_key`, `base_url`, `instructions`, `timeout`, `max_retries`, `max_history_messages`, `callbacks`) and are passed via `JevClassifierOptions`.
 
+### Another System One server
+
+`baseUrl` can point at any server that implements this API. For example, [Nace Drex](https://console.nace.ai/docs/drex) serves it at `https://console.nace.ai/v1/systemone` with a Nace API key:
+
+<Tabs syncKey="runtime">
+  <TabItem label="TypeScript" icon="seti:typescript" color="blue">
+    ```typescript
+    const drexClassifier = new JevClassifier({
+      apiKey: process.env.NACE_API_KEY,
+      baseUrl: "https://console.nace.ai/v1/systemone",
+      modelId: "drex-latest",
+    });
+    ```
+  </TabItem>
+  <TabItem label="Python" icon="seti:python">
+    ```python
+    drex_classifier = JevClassifier(JevClassifierOptions(
+        api_key=os.environ["NACE_API_KEY"],
+        base_url="https://console.nace.ai/v1/systemone",
+        model_id="drex-latest",
+    ))
+    ```
+  </TabItem>
+</Tabs>
+
+Thresholds tuned on one model don't carry over to another, so re-tune them as described in [Using the confidence](#using-the-confidence).
+
 ## Customizing the state
 
 By default the decision `state` is just the conversation history:
