@@ -155,7 +155,9 @@ class DynamoDbChatStorage(ChatStorage):
 
     async def fetch_all_chats(self, user_id: str, session_id: str) -> list[ConversationMessage]:
         try:
-            response = self.table.query(
+            paginator = self.table.meta.client.get_paginator('query')
+            pages = paginator.paginate(
+                TableName=self.table_name,
                 KeyConditionExpression="PK = :pk AND begins_with(SK, :skPrefix)",
                 ExpressionAttributeValues={
                     ':pk': user_id,
@@ -163,11 +165,8 @@ class DynamoDbChatStorage(ChatStorage):
                 }
             )
 
-            if not response.get('Items'):
-                return []
-
             all_chats = []
-            for item in response['Items']:
+            for item in pages.search('Items[]'):
                 if not isinstance(item.get('conversation'), list):
                     Logger.error(f"Unexpected item structure:{item}")
                     continue
