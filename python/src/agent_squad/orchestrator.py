@@ -159,15 +159,16 @@ class AgentSquad:
                                             session_id,
                                             additional_params)
 
-                await self.save_message(
-                    ConversationMessage(
-                        role=ParticipantRole.USER.value,
-                        content=[{'text': user_input}]
-                    ),
-                    user_id,
-                    session_id,
-                    classifier_result.selected_agent
-                )
+                if not getattr(agent_response, "blocked", False):
+                    await self.save_message(
+                        ConversationMessage(
+                            role=ParticipantRole.USER.value,
+                            content=[{'text': user_input}]
+                        ),
+                        user_id,
+                        session_id,
+                        classifier_result.selected_agent
+                    )
 
                 final_response = None
                 if classifier_result.selected_agent.is_streaming_enabled():

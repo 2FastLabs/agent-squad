@@ -38,6 +38,13 @@ class ChainAgent(Agent):
                     chat_history,
                     additional_params
                 )
+                if response is None:
+                    # A content filter such as ComprehendFilterAgent returns None to
+                    # block the input. Stop the chain and mark the response so the
+                    # orchestrator does not store the blocked input in history.
+                    blocked_response = self.create_default_response()
+                    blocked_response.blocked = True
+                    return blocked_response
                 if self.is_conversation_message(response):
                     if response.content and 'text' in response.content[0]:
                         current_input = response.content[0]['text']
