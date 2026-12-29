@@ -6,6 +6,7 @@ from anthropic.types import Message
 from agent_squad.agents import Agent, AgentOptions, AgentStreamResponse
 from agent_squad.types import ConversationMessage, ParticipantRole, TemplateVariables, AgentProviderType
 from agent_squad.utils import Logger, AgentTools, AgentTool
+from agent_squad.utils.message_content import iter_text_content
 from agent_squad.retrievers import Retriever
 
 
@@ -123,13 +124,18 @@ class AnthropicAgent(Agent):
     def _prepare_conversation(self, input_text: str, chat_history: list[ConversationMessage]) -> list[Any]:
         """Prepare the conversation history with the new user message."""
 
-        messages = [
-            {
-                "role": "user" if msg.role == ParticipantRole.USER.value else "assistant",
-                "content": msg.content[0]["text"] if msg.content else "",
-            }
-            for msg in chat_history
-        ]
+        messages = []
+        for msg in chat_history:
+            text_blocks = [text for text in iter_text_content(msg.content or []) if text]
+            if not text_blocks:
+                # Non-text responses have no text to replay in a later turn.
+                continue
+
+            content = text_blocks[0]
+            if len(text_blocks) > 1:
+                content = [{"type": "text", "text": text} for text in text_blocks]
+            role = "user" if msg.role == ParticipantRole.USER.value else "assistant"
+            messages.append({"role": role, "content": content})
         messages.append({"role": "user", "content": input_text})
 
         return messages
