@@ -93,7 +93,8 @@ class InMemoryChatStorage(ChatStorage):
                     new_content = message.content if message.content else []
 
                     if len(new_content) > 0 and message.role == "assistant":
-                        new_content = [{'text':f"[{agent_id}] {new_content[0]['text']}"}]
+                        first, *rest = new_content
+                        new_content = [{**first, 'text': f"[{agent_id}] {first['text']}"}, *rest]
                     all_messages.append(TimestampedMessage(
                         role=message.role,
                         content=new_content,

@@ -93,6 +93,24 @@ async def test_fetch_all_chats(storage):
     assert result[1].content == [{'text':"[agent2] Hello Agent 2"}]
 
 @pytest.mark.asyncio
+async def test_fetch_all_chats_preserves_content_blocks(storage):
+    content = [{"text": "first", "type": "text"}, {"text": "second"}, {"image": "example"}]
+    message = ConversationMessage(role="assistant", content=content)
+    await storage.save_chat_message("user1", "session1", "agent1", message)
+
+    for _ in range(2):
+        result = await storage.fetch_all_chats("user1", "session1")
+        assert result[0].content == [
+            {"text": "[agent1] first", "type": "text"},
+            {"text": "second"},
+            {"image": "example"},
+        ]
+
+    stored = await storage.fetch_chat("user1", "session1", "agent1")
+    assert stored[0].content == [{"text": "first", "type": "text"}, {"text": "second"}, {"image": "example"}]
+
+
+@pytest.mark.asyncio
 async def test_trim_conversation(storage):
     user_id = "user1"
     session_id = "session1"
