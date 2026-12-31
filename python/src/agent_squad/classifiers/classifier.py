@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from uuid import UUID
 from agent_squad.types import ConversationMessage, TemplateVariables
 from agent_squad.agents import Agent
+from agent_squad.utils.message_content import iter_text_content
 
 class ClassifierCallbacks():
     async def on_classifier_start(
@@ -164,9 +165,12 @@ Skip any preamble and provide only the response in the specified format.
 
     @staticmethod
     def format_messages(messages: List[ConversationMessage]) -> str:
-        return "\n".join([
-            f"{message.role}: {' '.join([message.content[0]['text']])}" for message in messages
-        ])
+        lines = []
+        for message in messages:
+            text = next(iter_text_content(message.content or []), None)
+            if text:
+                lines.append(f"{message.role}: {text}")
+        return "\n".join(lines)
 
     async def classify(self,
                        input_text: str,
