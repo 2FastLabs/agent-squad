@@ -6,6 +6,13 @@ import { Logger } from "../utils/logger";
 import { AgentTool, AgentTools } from "../utils/tool";
 import { InMemoryChatStorage } from "../storage/memoryChatStorage";
 import { ChatStorage } from "../storage/chatStorage";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+type SupervisorRequestContext = {
+  userId: string;
+  sessionId: string;
+  additionalParams?: Record<string, any>;
+};
 
 export interface SupervisorAgentOptions extends AgentOptions{
   leadAgent: BedrockLLMAgent | AnthropicAgent;
@@ -22,9 +29,8 @@ export class SupervisorAgent extends Agent {
   private team: Agent[];
   private storage: ChatStorage;
   private trace: boolean;
-  private userId: string = "";
-  private sessionId: string = "";
   private supervisorTools: AgentTools;
+  private readonly requestContext = new AsyncLocalStorage<SupervisorRequestContext>();
   private promptTemplate: string;
 
   constructor(options: SupervisorAgentOptions) {
@@ -263,6 +269,11 @@ When communicating with other agents, including the User, please follow these gu
     messages: Array<{ recipient: string; content: string }>
   ): Promise<string> {
     try {
+      const context = this.requestContext.getStore() ?? {
+        userId: "",
+        sessionId: "",
+        additionalParams: {},
+      };
       const tasks = messages
         .map((message) => {
           const agent = this.team.find((a) => a.name === message.recipient);
@@ -270,9 +281,9 @@ When communicating with other agents, including the User, please follow these gu
             ? this.sendMessage(
                 agent,
                 message.content,
-                this.userId,
-                this.sessionId,
-                {}
+                context.userId,
+                context.sessionId,
+                context.additionalParams ?? {}
               )
             : null;
         })
@@ -307,6 +318,28 @@ When communicating with other agents, including the User, please follow these gu
       .join("");
   }
 
+  private createRequestLeadAgent(): BedrockLLMAgent | AnthropicAgent {
+    // Both supported lead-agent implementations keep the system prompt and tool
+    // configuration on the instance. Copy the instance so concurrent requests
+    // can safely set request-specific values without changing the shared agent.
+    return Object.assign(
+      Object.create(Object.getPrototypeOf(this.leadAgent)),
+      this.leadAgent
+    ) as BedrockLLMAgent | AnthropicAgent;
+  }
+
+  private async *withRequestContext(
+    response: AsyncIterable<any>,
+    context: SupervisorRequestContext
+  ): AsyncIterable<any> {
+    const iterator = response[Symbol.asyncIterator]();
+    while (true) {
+      const result = await this.requestContext.run(context, () => iterator.next());
+      if (result.done) return;
+      yield result.value;
+    }
+  }
+
   async processRequest(
     inputText: string,
     userId: string,
@@ -314,24 +347,36 @@ When communicating with other agents, including the User, please follow these gu
     chatHistory: ConversationMessage[],
     additionalParams?: Record<string, string>
   ): Promise<ConversationMessage | AsyncIterable<any>> {
+    const context: SupervisorRequestContext = {
+      userId,
+      sessionId,
+      additionalParams,
+    };
+
     try {
-      this.userId = userId;
-      this.sessionId = sessionId;
+      return await this.requestContext.run(context, async () => {
+        const agentsHistory = await this.storage.fetchAllChats(userId, sessionId);
+        const agentsMemory = this.formatAgentsMemory(agentsHistory);
+        const systemPrompt = this.promptTemplate.replace(
+          "{{AGENTS_MEMORY}}",
+          agentsMemory
+        );
 
-      const agentsHistory = await this.storage.fetchAllChats(userId, sessionId);
-      const agentsMemory = this.formatAgentsMemory(agentsHistory);
+        const requestLeadAgent = this.createRequestLeadAgent();
+        requestLeadAgent.setSystemPrompt(systemPrompt);
+        const response = await requestLeadAgent.processRequest(
+          inputText,
+          userId,
+          sessionId,
+          chatHistory,
+          additionalParams
+        );
 
-      this.leadAgent.setSystemPrompt(
-        this.promptTemplate.replace("{{AGENTS_MEMORY}}", agentsMemory)
-      );
-
-      return await this.leadAgent.processRequest(
-        inputText,
-        userId,
-        sessionId,
-        chatHistory,
-        additionalParams
-      );
+        if (response && typeof (response as any)[Symbol.asyncIterator] === "function") {
+          return this.withRequestContext(response as AsyncIterable<any>, context);
+        }
+        return response;
+      });
     } catch (error) {
       Logger.logger.error("Error in processRequest:", error);
       throw error;
