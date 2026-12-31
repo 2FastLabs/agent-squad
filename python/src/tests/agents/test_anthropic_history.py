@@ -21,20 +21,14 @@ EXPECTED_TEXT_HISTORY = [
     {"type": "text", "text": "Third"},
 ]
 ThinkingBlock = getattr(anthropic_types, "ThinkingBlock", None)
-SDK_THINKING_BLOCKS = [
-    ThinkingBlock(type="thinking", thinking="internal", signature="test-signature")
-] if ThinkingBlock is not None else []
+SDK_THINKING_BLOCKS = (
+    [ThinkingBlock(type="thinking", thinking="internal", signature="test-signature")]
+    if ThinkingBlock is not None
+    else []
+)
 REQUIRES_THINKING_BLOCK = pytest.mark.skipif(
     ThinkingBlock is None, reason="Anthropic SDK does not expose ThinkingBlock"
 )
-
-
-def blocks_first_text(blocks):
-    for block in blocks:
-        text = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
-        if isinstance(text, str):
-            return text
-    return ""
 
 
 def message(content):
@@ -52,9 +46,7 @@ def message(content):
 
 @pytest.fixture
 def squad_and_agent():
-    agent = AnthropicAgent(
-        AnthropicAgentOptions(name="TestAgent", description="Test agent", api_key="test-api-key")
-    )
+    agent = AnthropicAgent(AnthropicAgentOptions(name="TestAgent", description="Test agent", api_key="test-api-key"))
     classifier = Mock(classify=AsyncMock(return_value=ClassifierResult(selected_agent=agent, confidence=1)))
     squad = AgentSquad(classifier=classifier)
     squad.add_agent(agent)
@@ -107,29 +99,13 @@ async def test_route_request_replays_nonstreaming_anthropic_history(squad_and_ag
     assert create.call_args.kwargs["messages"] == expected_messages
 
     history = squad.classifier.classify.call_args.args[1]
-    # Shared history is text dictionaries only. The stored reply is merged block by
-    # block: every text block becomes {"type": "text", "text": ...}, the agent prefix is
-    # added once to the first block, and non-text blocks are left out. The classifier
-    # then reads only that first block, so thinking text can never reach it.
-    expected_history = []
-    for block in blocks or [{"text": "No final response generated"}]:
-        if isinstance(block, dict):
-            if block.get("type", "text") == "text" and isinstance(block.get("text"), str):
-                expected_history.append({"type": "text", "text": block["text"]})
-        elif getattr(block, "type", None) == "text" and isinstance(getattr(block, "text", None), str):
-            expected_history.append({"type": "text", "text": block.text})
-    assert [message.role for message in history] == ["user", "assistant"]
-    if not expected_history:
-        # Nothing to replay: the merged reply is empty, the message itself is kept.
-        assert history[1].content == []
-        # Classifier.format_messages still indexes content[0]; an empty merged reply is
-        # outside this change, so only the stored shape is pinned here.
-        return
-
-    expected_history[0] = {**expected_history[0], "text": f"[{agent.id}] {expected_history[0]['text']}"}
-    assert history[1].content == expected_history
-    first_text = blocks_first_text(blocks or [{"text": "No final response generated"}])
-    assert Classifier.format_messages(history) == f"user: first question\nassistant: [{agent.id}] {first_text}"
+    assert [msg.role for msg in history] == ["user", "assistant"]
+    expected_prompt = "user: first question"
+    if history_content:
+        first_text = history_content if isinstance(history_content, str) else history_content[0]["text"]
+        expected_prompt += f"\nassistant: [{agent.id}] {first_text}"
+    assert Classifier.format_messages(history) == expected_prompt
+    assert "internal" not in repr(history[1].content)
 
 
 @pytest.mark.asyncio

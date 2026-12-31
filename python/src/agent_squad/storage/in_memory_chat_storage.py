@@ -4,7 +4,7 @@ from collections import defaultdict
 from agent_squad.storage import ChatStorage
 from agent_squad.types import ConversationMessage, TimestampedMessage
 from agent_squad.utils import Logger
-from agent_squad.utils.message_content import to_text_content
+from agent_squad.utils.message_content import merged_assistant_content
 
 class InMemoryChatStorage(ChatStorage):
     def __init__(self):
@@ -94,15 +94,7 @@ class InMemoryChatStorage(ChatStorage):
                     new_content = message.content if message.content else []
 
                     if len(new_content) > 0 and message.role == "assistant":
-                        # A non-streaming Anthropic reply stores typed SDK blocks, which cannot
-                        # be indexed like dictionaries. Merge the text blocks they contain into
-                        # new dictionaries and leave the stored per-agent history untouched.
-                        merged = to_text_content(new_content)
-                        if merged:
-                            first, *rest = merged
-                            new_content = [{**first, "text": f"[{agent_id}] {first['text']}"}, *rest]
-                        else:
-                            new_content = []
+                        new_content = merged_assistant_content(new_content, agent_id)
                     all_messages.append(TimestampedMessage(
                         role=message.role,
                         content=new_content,

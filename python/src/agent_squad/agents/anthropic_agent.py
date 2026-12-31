@@ -126,7 +126,7 @@ class AnthropicAgent(Agent):
 
         messages = []
         for msg in chat_history:
-            text_blocks = [text for text in iter_text_content(msg.content or []) if text]
+            text_blocks = list(iter_text_content(msg.content or []))
             if not text_blocks:
                 # Non-text responses have no text to replay in a later turn.
                 continue

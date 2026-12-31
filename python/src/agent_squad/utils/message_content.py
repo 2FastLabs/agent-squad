@@ -2,58 +2,44 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 
+def _block_type(block: Any) -> str | None:
+    if isinstance(block, dict):
+        return block.get("type", "text" if "text" in block else None)
+    return getattr(block, "type", None)
+
+
+def _text(block: Any) -> str | None:
+    if _block_type(block) != "text":
+        return None
+    value = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
+    return value if isinstance(value, str) else None
+
+
 def iter_text_content(blocks: Iterable[Any]) -> Iterator[str]:
-    """Yield text from content dictionaries and typed SDK response blocks."""
+    """Yield visible text from content dictionaries and typed SDK blocks."""
     for block in blocks:
-        if isinstance(block, dict):
-            text = block.get("text") if block.get("type", "text") == "text" else None
-        elif getattr(block, "type", None) == "text":
-            text = getattr(block, "text", None)
-        else:
-            continue
-        if isinstance(text, str):
+        if text := _text(block):
             yield text
 
 
-_PASSTHROUGH_KEYS = ("cache_control", "citations")
-
-
-def _passthrough(block: Any) -> dict[str, Any]:
-    """Copy the optional SDK fields a replayed text block may carry.
-
-    A typed SDK block is not a dictionary, but the Anthropic API accepts the same
-    block in the TypedDict form. Keep whatever the SDK set so an accepted turn is
-    replayed as the same block instead of a stripped copy.
-    """
-    extra = {}
-    for name in _PASSTHROUGH_KEYS:
-        if isinstance(block, dict):
-            if name in block:
-                extra[name] = block[name]
-            continue
-        value = getattr(block, name, None)
-        if value is not None:
-            extra[name] = value
-    return extra
-
-
-def to_text_content(blocks: Iterable[Any]) -> list[dict[str, Any]]:
-    """Merge assistant content into text blocks that keep their order and metadata.
-
-    Text dictionaries and typed SDK text blocks become ``{"type": "text", "text": ...}``
-    dictionaries; every other block (images, tool use, thinking, a dictionary with a
-    non-text ``type``) is left out of the merged history because shared conversations
-    are also read as text.
-    """
+def merged_assistant_content(blocks: Iterable[Any], agent_id: str) -> list[Any]:
+    """Prefix the first visible text without modifying the agent's stored reply."""
     content = []
+    prefixed = False
     for block in blocks:
-        if isinstance(block, dict):
-            if block.get("type", "text") != "text" or not isinstance(block.get("text"), str):
-                continue
-            text = block["text"]
-        elif getattr(block, "type", None) == "text" and isinstance(getattr(block, "text", None), str):
-            text = block.text
-        else:
+        if _block_type(block) in ("thinking", "redacted_thinking"):
             continue
-        content.append({"type": "text", "text": text, **_passthrough(block)})
+        text = _text(block)
+        if text is not None and not isinstance(block, dict):
+            # Keep optional text metadata when converting Anthropic SDK blocks.
+            typed = block
+            block = {"type": "text", "text": text}
+            for key in ("cache_control", "citations"):
+                value = getattr(typed, key, None)
+                if value is not None:
+                    block[key] = value
+        if text and not prefixed:
+            block = {**block, "text": f"[{agent_id}] {text}"}
+            prefixed = True
+        content.append(block)
     return content
