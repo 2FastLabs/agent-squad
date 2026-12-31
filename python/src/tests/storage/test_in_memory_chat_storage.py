@@ -90,7 +90,8 @@ async def test_fetch_all_chats(storage):
     result = await storage.fetch_all_chats(user_id, session_id)
     assert len(result) == 2
     assert result[0].content == [{'text':"Hello"}]
-    assert result[1].content == [{'text':"[agent2] Hello Agent 2"}]
+    # The prefix goes on the first block only; the merged block also records its type.
+    assert result[1].content == [{'type':"text", 'text':"[agent2] Hello Agent 2"}]
 
 @pytest.mark.asyncio
 async def test_trim_conversation(storage):

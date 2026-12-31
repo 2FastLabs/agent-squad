@@ -165,7 +165,7 @@ Skip any preamble and provide only the response in the specified format.
     @staticmethod
     def format_messages(messages: List[ConversationMessage]) -> str:
         return "\n".join([
-            f"{message.role}: {' '.join([message.content[0]['text']])}" for message in messages
+            f"{message.role}: {' '.join([message.content[0]['text']])}" for message in messages if message.content
         ])
 
     async def classify(self,

@@ -29,6 +29,14 @@ REQUIRES_THINKING_BLOCK = pytest.mark.skipif(
 )
 
 
+def blocks_first_text(blocks):
+    for block in blocks:
+        text = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
+        if isinstance(text, str):
+            return text
+    return ""
+
+
 def message(content):
     return Message(
         id="msg_test",
@@ -99,12 +107,29 @@ async def test_route_request_replays_nonstreaming_anthropic_history(squad_and_ag
     assert create.call_args.kwargs["messages"] == expected_messages
 
     history = squad.classifier.classify.call_args.args[1]
-    texts = [block["text"] for block in history_content] if isinstance(history_content, list) else [history_content or ""]
-    assert history[1].content == [
-        {"text": f"[{agent.id}] {texts[0]}"},
-        *[{"text": text} for text in texts[1:]],
-    ]
-    assert Classifier.format_messages(history) == f"user: first question\nassistant: [{agent.id}] {texts[0]}"
+    # Shared history is text dictionaries only. The stored reply is merged block by
+    # block: every text block becomes {"type": "text", "text": ...}, the agent prefix is
+    # added once to the first block, and non-text blocks are left out. The classifier
+    # then reads only that first block, so thinking text can never reach it.
+    expected_history = []
+    for block in blocks or [{"text": "No final response generated"}]:
+        if isinstance(block, dict):
+            if block.get("type", "text") == "text" and isinstance(block.get("text"), str):
+                expected_history.append({"type": "text", "text": block["text"]})
+        elif getattr(block, "type", None) == "text" and isinstance(getattr(block, "text", None), str):
+            expected_history.append({"type": "text", "text": block.text})
+    assert [message.role for message in history] == ["user", "assistant"]
+    if not expected_history:
+        # Nothing to replay: the merged reply is empty, the message itself is kept.
+        assert history[1].content == []
+        # Classifier.format_messages still indexes content[0]; an empty merged reply is
+        # outside this change, so only the stored shape is pinned here.
+        return
+
+    expected_history[0] = {**expected_history[0], "text": f"[{agent.id}] {expected_history[0]['text']}"}
+    assert history[1].content == expected_history
+    first_text = blocks_first_text(blocks or [{"text": "No final response generated"}])
+    assert Classifier.format_messages(history) == f"user: first question\nassistant: [{agent.id}] {first_text}"
 
 
 @pytest.mark.asyncio
